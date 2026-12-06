@@ -14,6 +14,8 @@ import argparse, hashlib, html, http.client, http.cookiejar, json, re, sys, time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from odalar import ODALAR, OdaClient
+
 BASE = "https://www.turkiye.gov.tr/saglik-titck-nobetci-eczane-sorgulama"
 KAYNAK = "e-Devlet / TİTCK Nöbetçi Eczane Sorgulama"
 TR = timezone(timedelta(hours=3))
@@ -111,11 +113,39 @@ def valid_coord(c):
     return c is not None and TURKIYE[0] <= c[0] <= TURKIYE[1] and TURKIYE[2] <= c[1] <= TURKIYE[3]
 
 
+def varsayilan_saat(gun):
+    """Saat yayınlamayan odalar için: pazar 08:30, diğer günler 18:00 başlar; ertesi sabah 08:30 biter."""
+    bas = datetime.combine(gun, datetime.min.time(), TR).replace(hour=8 if gun.weekday() == 6 else 18,
+                                                                  minute=30 if gun.weekday() == 6 else 0)
+    return bas, datetime.combine(gun + timedelta(days=1), datetime.min.time(), TR).replace(hour=8, minute=30)
+
+
+def oda_query(il, gunler, coords):
+    """e-Devlet'e girmeyen iller: eczacı odası sitesi (odalar.py). Çıktı query() ile aynı biçimde."""
+    out = []
+    for r in ODALAR[il][1](OdaClient(), gunler):
+        tel = phone(r["tel"])
+        key = hashlib.sha1(f"{il}|{r['ad'].upper()}|{tel}".encode()).hexdigest()[:12]
+        if r["lat"] is not None:
+            coords[key] = [r["lat"], r["lon"]]  # oda bir gün konum verdiyse sonraki günlerde de kullanılır
+        bas, bit = (r["bas"], r["bit"]) if r["bas"] and r["bit"] else varsayilan_saat(r["gun"])
+        out.append({"id": key, "ad": title_tr(r["ad"]), "ilce": title_tr(r["ilce"]) or ILLER[il], "adres": r["adres"],
+                    "tel": tel, "baslangic": bas.isoformat(), "bitis": bit.isoformat(), "durum": "Onaylanmış",
+                    "gun": r["gun"].isoformat()})
+    return out
+
+
 def build_il(client, il, now, coords):
     state_file = CACHE / f"nobet_{il}.json"
     known = {e["id"] + e["baslangic"]: e for e in json.loads(state_file.read_text())} if state_file.exists() else {}
     bugun_yok = False
-    for day in (now.date(), now.date() + timedelta(days=1)):
+    if il in ODALAR:  # dünden itibaren 9 gün; takvim için ileri günler de gelir
+        rows = oda_query(il, [now.date() + timedelta(days=i) for i in range(-1, 8)], coords)
+        taze = {r["gun"] for r in rows}  # odanın yeniden yayınladığı günlerin eski kayıtları atılır (değişmiş olabilir)
+        known = {k: v for k, v in known.items() if v.get("gun") not in taze}
+        known.update({r["id"] + r["baslangic"]: r for r in rows})
+        bugun_yok = now.date().isoformat() not in taze
+    for day in (() if il in ODALAR else (now.date(), now.date() + timedelta(days=1))):
         rows = query(client, il, datetime.combine(day, datetime.min.time()), coords)
         if rows is None:
             bugun_yok |= day == now.date()
@@ -140,7 +170,7 @@ def build_il(client, il, now, coords):
         item = {k: e[k] for k in ("id", "ad", "ilce", "adres", "tel", "baslangic", "bitis")}
         item["lat"], item["lon"] = (c[0], c[1]) if valid_coord(c) else (None, None)
         eczaneler.append(item)
-    doc = {"il": il, "ilAdi": ILLER[il], "guncellendi": now.isoformat(timespec="seconds"), "kaynak": KAYNAK,
+    doc = {"il": il, "ilAdi": ILLER[il], "guncellendi": now.isoformat(timespec="seconds"), "kaynak": ODALAR[il][0] if il in ODALAR else KAYNAK,
            "bugunYayinda": not bugun_yok, "atlanan": atlanan, "eczaneler": eczaneler}
     (OUT / "il").mkdir(parents=True, exist_ok=True)
     (OUT / "il" / f"{il}.json").write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
@@ -159,15 +189,25 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     coords_file = CACHE / "koordinatlar.json"
     coords = json.loads(coords_file.read_text()) if coords_file.exists() else {}
-    client, now = Client(), datetime.now(TR)
-    for il in iller:
-        try:
-            doc = build_il(client, il, now, coords)
-            print(f"{il:2} {ILLER[il]:15} {len(doc['eczaneler']):4} eczane  atlanan={doc['atlanan']}", file=sys.stderr)
-        except Exception as e:  # bir il bozulursa diğerleri devam eder; o ilin eski dosyası yerinde kalır
-            print(f"{il:2} {ILLER[il]:15} HATA: {e}", file=sys.stderr)
-        finally:
-            coords_file.write_text(json.dumps(coords))
+    now = datetime.now(TR)
+
+    def tur(liste):  # bir il bozulursa diğerleri devam eder; o ilin eski dosyası yerinde kalır
+        client, hatali = Client(), []
+        for il in liste:
+            try:
+                doc = build_il(client, il, now, coords)
+                print(f"{il:2} {ILLER[il]:15} {len(doc['eczaneler']):4} eczane  atlanan={doc['atlanan']}", file=sys.stderr)
+            except Exception as e:
+                hatali.append(il)
+                print(f"{il:2} {ILLER[il]:15} HATA: {e}", file=sys.stderr)
+            finally:
+                coords_file.write_text(json.dumps(coords))
+        return hatali
+
+    hatali = tur(iller)
+    if hatali:  # e-Devlet arada bağlantı kesiyor: hata verenler bir dakika sonra bir kez daha
+        time.sleep(60)
+        hatali = tur(hatali)
     (OUT / "iller.json").write_text(json.dumps(
         [{"plaka": k, "ad": v} for k, v in sorted(ILLER.items(), key=lambda kv: kv[1])], ensure_ascii=False))
 
