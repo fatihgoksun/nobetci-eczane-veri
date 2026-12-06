@@ -1,0 +1,54 @@
+name: Nöbet verisi
+
+# Her saat e-Devlet / TİTCK nöbetçi eczane listesini 81 il için çeker ve GitHub Pages'te
+# statik JSON olarak yayınlar. Önceki çekimler (dünün listesi, koordinatlar) "data" dalında saklanır:
+# gece 00:00–09:00 arası açık olan eczane e-Devlet'te sadece dünün listesinde olduğu için bu şart.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: veri
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  guncelle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Önceki veriyi al (data dalı)
+        run: |
+          git clone --depth 1 -b data "https://github.com/${{ github.repository }}.git" onceki || mkdir -p onceki
+          mkdir -p cache public/v1
+          if [ -d onceki/cache ]; then cp -r onceki/cache/. cache/; fi
+          if [ -d onceki/v1 ]; then cp -r onceki/v1/. public/v1/; fi
+
+      - name: Listeleri çek
+        run: python3 build_data.py --all
+
+      - name: Durumu data dalına yaz
+        run: |
+          rm -rf durum && mkdir durum && cp -r cache durum/cache && cp -r public/v1 durum/v1
+          cd durum && git init -q -b data && git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qm "veri $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data
+
+      - name: Yayın klasörü
+        run: rm -rf site && mkdir site && cp -r public/v1 site/v1
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - uses: actions/deploy-pages@v4
