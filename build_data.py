@@ -10,7 +10,7 @@ Kullanım:
     python3 backend/build_data.py --all              # 81 il (ilk çalıştırma uzun sürer: koordinatlar)
 Çıktı: backend/public/v1/iller.json ve backend/public/v1/il/{plaka}.json
 """
-import argparse, hashlib, html, http.cookiejar, json, re, sys, time, urllib.parse, urllib.request
+import argparse, hashlib, html, http.client, http.cookiejar, json, re, sys, time, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -44,8 +44,14 @@ class Client:
 
     def get(self, url, data=None):
         body = urllib.parse.urlencode(data).encode() if data else None
-        with self.opener.open(url, body, timeout=30) as r:
-            return r.read().decode("utf-8")
+        for bekle in (5, 20, 60, None):  # e-Devlet bazen bağlantıyı kesiyor; bekleyip yeniden dene
+            try:
+                with self.opener.open(url, body, timeout=30) as r:
+                    return r.read().decode("utf-8")
+            except (OSError, http.client.HTTPException):
+                if bekle is None:
+                    raise
+                time.sleep(bekle)
 
 
 def clean(cell):
@@ -81,7 +87,9 @@ def query(client, il, date, coords):
                                         "nobetTarihi": date.strftime("%d/%m/%Y"), "token": tok})
     table = re.search(r"<table.*?</table>", res, re.S)
     if not table:
-        return None  # liste henüz yayınlanmamış olabilir
+        if "bulunamadı" in res:
+            return None  # liste henüz yayınlanmamış (ya da oda e-Devlet'e hiç girmiyor)
+        raise RuntimeError("e-Devlet beklenmeyen sayfa döndü (teknik aksaklık?)")  # eski dosya yerinde kalır
     out = []
     for row in [r for r in re.findall(r"<tr[^>]*>(.*?)</tr>", table.group(0), re.S) if "<td" in r]:
         c = [clean(x) for x in re.split(r"<td[^>]*>", row)[1:]]  # e-Devlet HTML'inde </td> eksik olabiliyor
