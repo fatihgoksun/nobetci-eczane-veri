@@ -4,9 +4,15 @@ name: Nöbet verisi
 # statik JSON olarak yayınlar. Önceki çekimler (dünün listesi, koordinatlar) "data" dalında saklanır:
 # gece 00:00–09:00 arası açık olan eczane e-Devlet'te sadece dünün listesinde olduğu için bu şart.
 on:
-  schedule:
-    - cron: "17 * * * *"
+  # GitHub sunucularından e-Devlet bağlantıyı kesiyor; saatlik çekim şimdilik kapalı.
+  # schedule:
+  #   - cron: "17 * * * *"
   workflow_dispatch:
+    inputs:
+      cek:
+        description: "e-Devlet'ten çek (kapalıysa data dalındakini olduğu gibi yayınlar)"
+        type: boolean
+        default: true
 
 concurrency:
   group: veri
@@ -34,6 +40,7 @@ jobs:
           if [ -d onceki/v1 ]; then cp -r onceki/v1/. public/v1/; fi
 
       - name: Listeleri çek
+        if: github.event_name == 'schedule' || inputs.cek
         run: python3 build_data.py --all
 
       - name: Durumu data dalına yaz

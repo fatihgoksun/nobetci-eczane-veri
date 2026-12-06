@@ -44,7 +44,7 @@ class Client:
 
     def get(self, url, data=None):
         body = urllib.parse.urlencode(data).encode() if data else None
-        for bekle in (5, 20, 60, None):  # e-Devlet bazen bağlantıyı kesiyor; bekleyip yeniden dene
+        for bekle in (5, 15, None):  # e-Devlet bazen bağlantıyı kesiyor; bekleyip yeniden dene
             try:
                 with self.opener.open(url, body, timeout=30) as r:
                     return r.read().decode("utf-8")
